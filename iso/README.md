@@ -41,6 +41,12 @@ bash iso/autobuild.sh <固件.img.gz>
 
 产物：`iso/output/custom-installer-x86_64.iso`
 
+CI 构建的 ISO 里，固件带一个构建期标记（`files/etc/imm-iso-installer.flag`，
+设备上是 `/etc/imm-iso-installer.flag`），首启脚本看到它就**不设 root 密码**，
+单网口也不设 —— 装机时人就在本机，空密码不构成"管理面公开"，与 `iso/info.md` 的
+「密码 无」一致。用 `img` 链路（`x86-64/build.sh`）本地产出的固件没有这个标记，
+打成 ISO 后单网口设备首启仍会生成随机密码。
+
 ## 外部依赖
 
 构建过程仍会联网，只剩三处，且都指向官方源：

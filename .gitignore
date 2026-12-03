@@ -7,6 +7,10 @@ iso/output/
 # build.sh 从 shell/validate-ip.sh 拷进固件的副本
 files/usr/lib/imm/
 
+# ISO 链路专用的构建期标记（CI 只在 output_format=iso 时生成）。
+# 千万别提交：一旦进了仓库，img 直刷的固件也不会再设随机密码。
+/files/etc/imm-iso-installer.flag
+
 # 本地构建产物（跑 x86-64/build.sh 或 iso/autobuild.sh 之后会出现）。
 # 注意 custom/ 里会有 build.sh 生成的 pppoe-settings（含明文密码），千万别提交。
 #

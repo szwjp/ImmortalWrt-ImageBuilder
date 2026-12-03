@@ -155,6 +155,18 @@ jobs:
           esac
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      # ISO 安装器装出来的系统不设随机 root 密码: 装机时用户就在设备本机(物理机、
+      # U盘引导、虚拟机控制台), 不存在"空密码暴露在别人网段"的风险, 所以根密码
+      # 留空, 与 iso/info.md 的"密码 无"一致。用构建期标记文件告诉首启脚本;
+      # 只有 iso 这条链路写它, img 直刷的固件行为不变(单网口仍设随机密码)。
+      - name: Mark ISO-installed firmware
+        if: inputs.output_format == 'iso'
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/files/etc"
+          : > "$GITHUB_WORKSPACE/files/etc/imm-iso-installer.flag"
+          ls -l "$GITHUB_WORKSPACE/files/etc/imm-iso-installer.flag"
+
       - name: Build ImmortalWrt firmware
         env:
           # 凭据一律走 env: Actions 会把 run: 脚本全文回显到日志, 内联

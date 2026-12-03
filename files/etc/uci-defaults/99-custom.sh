@@ -115,6 +115,11 @@ stage "1/7 读取构建期输入"
 SETTINGS_FILE="/etc/config/pppoe-settings"
 # 构建期由 workflow 塞进 /etc/config 的管理地址(仅多网口用), 读完要删
 IP_VALUE_FILE="/etc/config/custom_router_ip.txt"
+# ISO 安装器装出来的系统: 构建 ISO 时 workflow 会在 files/ 里放这个标记(只有
+# iso 这条链路带它), 表示"用户在设备本机自己装自己用"—— 人就在机器跟前,
+# 不存在"默认空密码暴露在别人网段"的风险, 所以首启不设随机密码, root 保持空密码,
+# 与 iso/info.md 的"密码 无"一致。img 直刷的固件没有这个标记, 行为不变。
+ISO_INSTALL_MARKER="/etc/imm-iso-installer.flag"
 # 显式初始化: 没有拨号输入时这些变量为空, 后面的判断据此走"未启用"分支,
 # 而不是依赖未定义变量展开成空串(哪天加了 set -u 也不会炸)。
 enable_pppoe=""
@@ -286,10 +291,17 @@ elif [ "$count" -eq 1 ]; then
     # ttyd/nginx)。这里恰恰相反, 重试有用(例如 /etc/shadow 写盘瞬断), 代价只是
     # 多跑一轮本身幂等的配置, 收益大于噪声。若 shadow 真的只读, 每次启动都会
     # 重试并留下带时间戳的日志, 反而让"这台机器一直没密码"持续可见。
-    if ! lockdown_single_nic_password; then
+    #
+    # ISO 安装器装的系统例外: 装机时用户就在设备本机, 空密码不构成"管理面公开",
+    # 所以不设密码(见 iso/info.md 的"密码 无")。标记由 workflow 在 iso 链路写入。
+# >>> iso-install-no-password
+    if [ -f "$ISO_INSTALL_MARKER" ]; then
+        echo "single-nic: ISO 安装器装的系统, 不设随机密码(root 保持空密码)" >>"$LOGFILE"
+    elif ! lockdown_single_nic_password; then
         echo "error: 随机密码设置失败, root 仍无密码; 保留脚本待下次启动重试" >>"$LOGFILE"
         STRUCT_FAIL=1
     fi
+# <<< iso-install-no-password
 elif [ "$count" -gt 1 ]; then
     # 默认最后一个接口为WAN，其余为LAN
     wan_ifname=$(echo "$ifnames" | awk -v total="$count" '{print $total}')

@@ -314,7 +314,7 @@ else
 fi
 
 # 密码是临时凭据, 绝不能进 /tmp/99-custom.log(会被回传给排查者)。
-if grep 'LOGFILE' "$CUSTOM" | grep -q '\$pw'; then
+if grep 'LOGFILE' "$CUSTOM" | grep -q '\$nic_pw'; then
   bad "随机密码被写进了日志"
 else
   ok "随机密码不进日志"
@@ -332,8 +332,48 @@ else
   bad "密码副本没有收紧权限"
 fi
 
+# ISO 安装器装出来的系统不设随机密码: 装机时人就在本机, 空密码不构成"管理面公开"。
+# 判定靠构建期标记(workflow 的 "Mark ISO-installed firmware" 写 files/etc/)。
+# 这里按标记整段抽出真跑, 而不是只 grep 源码: 只看字符串的话, 把 if 分支写反
+# (有标记才设密码)也照样"通过"。
+iso_src=$(sed -n '/^# >>> iso-install-no-password/,/^# <<< iso-install-no-password/p' "$CUSTOM")
+if [ -n "$iso_src" ]; then
+  ok "ISO 装机分支有抽取标记(行为测试依赖它)"
+else
+  bad "ISO 装机分支的标记被删了, 行为测试会失效"
+fi
+
+if [ -n "$iso_src" ]; then
+  iso_dir=$(mktemp -d)
+  # 在子函数作用域里 eval 那一小段: stub 掉 lockdown, 看它到底有没有被调用。
+  iso_probe() {
+    LOGFILE="$iso_dir/probe.log"
+    # 这两个变量是给下面 eval 的那段脚本用的, shellcheck 看不到这种引用
+    # shellcheck disable=SC2034
+    ISO_INSTALL_MARKER="$1"
+    lockdown_single_nic_password() { echo CALLED >>"$LOGFILE"; }
+    : >"$LOGFILE"
+    eval "$iso_src"
+    cat "$LOGFILE"
+  }
+
+  : >"$iso_dir/present.flag"
+  probe_out=$(iso_probe "$iso_dir/present.flag")
+  case "$probe_out" in
+    *CALLED*) bad "ISO 装的系统仍然调用了随机密码设置" ;;
+    *)        ok "ISO 装的系统不设随机密码(标记存在时跳过)" ;;
+  esac
+
+  probe_out=$(iso_probe "$iso_dir/absent.flag")
+  case "$probe_out" in
+    *CALLED*) ok "没有 ISO 标记(img 直刷)时仍设随机密码" ;;
+    *)        bad "img 直刷的固件也不再设随机密码(单网口会空密码接入上游网段)" ;;
+  esac
+  rm -rf "$iso_dir"
+fi
+
 # banner 在 SSH 登录前就会显示, 只能指向密码位置, 不能放密码本身。
-if awk '/单网口首次启动已生成随机 root 密码/{f=1} f && /\$pw/{print; exit}' "$CUSTOM" | grep -q .; then
+if awk '/单网口首次启动已生成随机 root 密码/{f=1} f && /\$nic_pw/{print; exit}' "$CUSTOM" | grep -q .; then
   bad "banner 段里出现了密码变量本身, 未认证的人就能看到密码"
 else
   ok "banner 不含密码本身"
@@ -489,7 +529,14 @@ else
   bad "没有走 find_brlan_section, 具名段仍会漏"
 fi
 
-if grep -q '@?device\[' "$CUSTOM"; then
+# 只认匿名段的老写法(历史上是 awk '/\.@?device\[[0-9]+\].../')会漏掉具名段
+# (config device 'brlan'), 端口不重排、LAN 也不设地址。
+# 三条坑, 少一条这个守卫就恒真:
+#   1) grep 默认 BRE, 那里 ? 是字面量, 所以 '@?device\[' 永远匹配不到 @device[;
+#   2) 真实代码里的方括号是被转义的(@device\[), 按字面 "@?device[" 也匹配不到;
+#   3) 注释里就写着 @device[N] 作说明, 不剔注释会恒假。
+# 所以: 剔注释行, 用 ERE 匹配 "@" + 可选的 "?" + "device"(两种转义形式都覆盖)。
+if grep -v '^[[:space:]]*#' "$CUSTOM" | grep -qE '@\??device'; then
   bad "仍在用只认 @device[N] 的正则"
 else
   ok "不再依赖匿名段命名"

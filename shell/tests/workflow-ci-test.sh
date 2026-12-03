@@ -245,6 +245,33 @@ else
   bad "发布资产没有覆盖 dist/*, build-info.json 不会上传"
 fi
 
+# ================================================================
+# 14. ISO 装机不设 root 密码: 构建期标记必须由 iso 链路写入
+# ================================================================
+# ISO 装出来的系统要求 root 空密码(装机时人就在本机); 固件侧靠一个标记文件判断,
+# 标记由 workflow 在构建 iso 时写进 files/。两侧文件名必须对齐, 否则固件会照常
+# 生成随机密码, 而发布说明写着"密码 无" —— 用户在单网口机器上会被锁在外面。
+if grep -qF 'files/etc/imm-iso-installer.flag' "$WORKFLOW" \
+   && grep -qF '/etc/imm-iso-installer.flag' "$REPO_ROOT/files/etc/uci-defaults/99-custom.sh"; then
+  ok "ISO 免密码标记: 构建侧与固件侧文件名一致"
+else
+  bad "ISO 免密码标记两侧文件名不一致(files/etc/imm-iso-installer.flag 必须映射到 /etc/imm-iso-installer.flag)"
+fi
+
+# 标记只能给 iso 链路: 写多了会让 img 直刷的固件也不设密码, 单网口设备直接空密码接入上游网段。
+if grep -A2 'name: Mark ISO-installed firmware' "$WORKFLOW" | grep -qF "if: inputs.output_format == 'iso'"; then
+  ok "免密码标记只在 output_format=iso 时写入"
+else
+  bad "免密码标记没有被 output_format=iso 约束, img 直刷会跟着不设密码"
+fi
+
+# 标记文件误提交 = 所有 img 固件都不再设密码(单网口设备空密码接上游网段), 必须被忽略。
+if grep -qxF '/files/etc/imm-iso-installer.flag' "$REPO_ROOT/.gitignore"; then
+  ok "免密码标记被 .gitignore 排除(误提交会让 img 固件也不设密码)"
+else
+  bad "免密码标记没进 .gitignore, 误提交后所有 img 固件都不再设密码"
+fi
+
 echo
 echo "workflow-ci-test: 通过 $pass, 失败 $fail"
 [ "$fail" -eq 0 ] || exit 1
