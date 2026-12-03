@@ -26,9 +26,12 @@ echo "$*" >> "$GH_LOG"
 args="$*"
 case "$args" in
   *"/releases/tags/"*)
-    # 按 tag 查 release
+    # 按 tag 查 release。
+    # 真实 API 只返回"已发布"的 release(文档: "Get a published release with the
+    # specified tag"), draft 一律 404 —— 桩必须照这个行为建, 否则会测出一条现实中
+    # 不存在的路径(曾经就是这样: draft 时按 tag 也能查到 id, 掩盖了兜底失效)。
     case "$GH_MODE" in
-      notfound|api_down)
+      notfound|api_down|draft)
         echo "gh: Not Found (HTTP 404)" >&2
         exit 1
         ;;
@@ -39,7 +42,8 @@ case "$args" in
     esac
     ;;
   *"per_page=100"*)
-    # 列全部 release
+    # 列全部 release: 每条 "id tag_name"(与脚本的解析格式一致)。
+    # 对 push 权限用户, 列表接口会带上 draft release。
     case "$GH_MODE" in
       api_down)
         echo "gh: server error" >&2
@@ -47,11 +51,11 @@ case "$args" in
         ;;
       notfound)
         # release 确实不存在: 列表里没有该 tag
-        echo "SomeOtherTag"
+        echo "999999 SomeOtherTag"
         exit 0
         ;;
       *)
-        echo "Autobuild-x86-64"
+        echo "365373554 Autobuild-x86-64"
         exit 0
         ;;
     esac
@@ -207,11 +211,21 @@ out=$(GH_MODE=draft GH_TOKEN=dummy GITHUB_REPOSITORY=owner/repo \
 rc=$?
 calls=$(cat "$GH_LOG")
 if [ "$rc" -eq 0 ] \
+   && printf '%s' "$calls" | grep -q "per_page=100" \
    && printf '%s' "$calls" | grep -q "draft=false" \
    && ! printf '%s' "$calls" | grep -q "draft=true"; then
   ok "ensure 模式只发布 draft 的 release, 不再做 draft 往返"
 else
   bad "ensure 模式行为不对: rc=$rc calls=[$calls]"
+fi
+# 8b. 卡在 draft 时, id 只能从列表接口拿到(按 tag 查会 404)。
+#     这条专门锁"draft 被误判成 API 故障"的回归: 只走 tags 接口的实现在这里必红。
+if printf '%s' "$calls" | grep -q "releases/tags/Autobuild-x86-64" \
+   && printf '%s' "$calls" | grep -q "per_page=100" \
+   && printf '%s' "$calls" | grep -q "PATCH repos/owner/repo/releases/365373554 -F draft=false"; then
+  ok "draft 的 id 来自列表接口(按 tag 查 404 不等于 release 不存在)"
+else
+  bad "draft 的 id 没有从列表接口解析出来: calls=[$calls]"
 fi
 
 # 9. release 已经是 published -> 一条 PATCH 都不该发
@@ -250,6 +264,21 @@ if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q "draft"; then
   ok "ensure 模式发布失败时报错并指出 release 仍是 draft"
 else
   bad "ensure 模式发布失败未报错: rc=$rc out=$out"
+fi
+
+# 12. refresh 模式遇到 draft 也要能走完往返
+#     按 tag 查 404 时代码必须退回列表接口, 否则刷新步骤本身也会失败。
+make_stub
+: > "$GH_LOG"
+out=$(GH_MODE=draft GH_TOKEN=dummy GITHUB_REPOSITORY=owner/repo \
+  sh "$REFRESH" Autobuild-x86-64 2>&1)
+rc=$?
+calls=$(cat "$GH_LOG")
+if [ "$rc" -eq 0 ] \
+   && printf '%s' "$calls" | grep -q "PATCH repos/owner/repo/releases/365373554 -F draft=false"; then
+  ok "refresh 模式对 draft 的 release 也能刷新(先列表取 id, 再往返)"
+else
+  bad "refresh 模式遇到 draft 失败: rc=$rc calls=[$calls]"
 fi
 
 echo

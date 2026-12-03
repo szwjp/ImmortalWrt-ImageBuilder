@@ -42,9 +42,14 @@ repo="${2:-${GITHUB_REPOSITORY:-}}"
 
 : "${GH_TOKEN:?必须设置 GH_TOKEN (CI 中为 \${{ secrets.GITHUB_TOKEN }})}"
 
-# 取 release id。按 tag 直接查是主路径; 查不到时再用列表接口确认到底是
-# "release 不存在"(首次构建, 正常跳过) 还是 "API 调用失败"(真错误, 必须报错),
-# 否则一次网络抖动就会让刷新步骤静默失效, 日期又停在旧值。
+# 取 release id。按 tag 直接查是主路径, 但它只认已发布的 release —— GitHub 的
+# "get a release by tag" 文档写的就是 "Get a published release with the specified
+# tag", draft 一律 404。而 ensure-published 兜底要处理的恰恰是"卡在 draft": 查不到
+# 时再用列表接口按 tag 精确取 id(列表接口对 push 权限用户会返回 draft), 列表里也
+# 没有才是"这个 release 还不存在"(首次构建, 正常跳过)。只有列表接口本身失败才算
+# API 故障, 否则一次网络抖动就会让刷新步骤静默失效, 日期又停在旧值。
+#
+# 只翻第一页(per_page=100): 本仓库固定只有两个 release tag, 不会溢出。
 #
 # 返回值: 0 = 找到(id 由 stdout 输出); 1 = release 不存在; 2 = API 故障
 find_release_id() {
@@ -54,13 +59,15 @@ find_release_id() {
 		return 0
 	fi
 
-	tags=$(gh api "repos/${repo}/releases?per_page=100" --jq '.[].tag_name' 2>/dev/null) || {
-		echo "查询 release ${tag} 失败(API 错误), 刷新中止" >&2
+	# 每条输出 "id tag_name"; git 的 tag 名里不会有空格, 用空格分隔足够
+	list=$(gh api "repos/${repo}/releases?per_page=100" --jq '.[] | "\(.id) \(.tag_name)"' 2>/dev/null) || {
+		echo "查询 release ${tag} 失败(列表接口不可用), 刷新中止" >&2
 		return 2
 	}
-	if printf '%s\n' "$tags" | grep -Fxq "$tag"; then
-		echo "查询 release ${tag} 失败(列表里有但按 tag 查不到), 刷新中止" >&2
-		return 2
+	id=$(printf '%s\n' "$list" | awk -v t="$tag" '$2 == t { print $1; exit }')
+	if [ -n "$id" ]; then
+		printf '%s' "$id"
+		return 0
 	fi
 	echo "release ${tag} 不存在, 跳过" >&2
 	return 1
