@@ -727,14 +727,13 @@ fi
 
 # A13: wan6 的 device 必须用 '@wan' 别名, 而不是写死物理口名。
 # 写死的话, wan 以后改成 PPPoE/桥/VLAN 时 wan6 仍挂在原网卡上, IPv6 静默失效。
-if awk '/wants_wan6/{f=1} /^    fi$/{if(f)f=0} f' "$CUSTOM" |
-   grep -q "uci set network.wan6.device='@wan'"; then
+WAN6_BLOCK=$(sed -n '/^    # >>> wan6-normalize/,/^    # <<< wan6-normalize/p' "$CUSTOM")
+if printf '%s\n' "$WAN6_BLOCK" | grep -q "network.wan6.device='@wan'"; then
   ok "wan6.device 用 @wan 别名(跟随 wan 接口实际设备)"
 else
   bad "wan6.device 写死物理口名, wan 改类型后 IPv6 会静默失效"
 fi
-if awk '/wants_wan6/{f=1} /^    fi$/{if(f)f=0} f' "$CUSTOM" |
-   grep -q 'network.wan6.device="\$wan_ifname"'; then
+if printf '%s\n' "$WAN6_BLOCK" | grep -q 'network.wan6.device="\$wan_ifname"'; then
   bad "wan6.device 仍写死 \$wan_ifname"
 else
   ok "wan6.device 不再写死物理口名"
@@ -796,16 +795,48 @@ else
 fi
 
 # ================================================================
-# 6h. wan6: 不覆盖已有配置, PPPoE 下不硬塞
+# 6h. wan6: 平台首启已经生成了一条, 脚本只做归一化
 # ================================================================
-# 实机上出现过 IPv6 接口重复(LuCI 里一个 wan_6 起不来、一个 wan6 正常)。
-# 根因是脚本无条件写 network.wan6=device+dhcpv6, 再在 PPPoE 分支置 none:
-# 既覆盖平台/LuCI 已配好的 IPv6, 又在 PPPoE 下留下一个永不 up 的重复条目。
-wan6_sets=$(grep -c "uci set network.wan6=interface" "$CUSTOM")
-if [ "$wan6_sets" -eq 1 ] && grep -q 'if wants_wan6 "\$wan6_exists" "\$enable_pppoe"' "$CUSTOM"; then
-  ok "wan6 只在 wants_wan6 判定为真时才创建"
+# 实机背景(192.168.1.1): img 本身不带 /etc/config/network, 首启由 preinit 的
+# /lib/preinit/82_config_generate -> /bin/config_generate 按 board.json 生成;
+# board.json 里 wan 是 dhcp 时必然生成 wan6(device=物理口, proto=dhcpv6)。
+# 所以"没有 wan6 才补"在全新刷机上永远为假, 平台那条会原样留下:
+# PPPoE 下与动态 wan_6 重复, DHCP 下停在被重排掉的旧网口上。
+if [ -z "$WAN6_BLOCK" ]; then
+  bad "wan6 归一化代码块缺失(平台生成的 wan6 会停在错网口/与 wan_6 重复)"
 else
-  bad "wan6 仍是无条件创建($wan6_sets 处), 会覆盖已有 IPv6 配置"
+  ok "存在 wan6 归一化代码块"
+fi
+
+if printf '%s\n' "$WAN6_BLOCK" | grep -q 'uci -q delete network.wan6'; then
+  ok "PPPoE 下删除平台生成的 wan6(IPv6 交给动态 wan_6)"
+else
+  bad "PPPoE 下不删平台生成的 wan6, LuCI 里会同时出现 wan6 与 wan_6"
+fi
+
+# 只删平台形态(段名+device+proto 共 3 行); 升级保留配置、用户加过选项的不动。
+if printf '%s\n' "$WAN6_BLOCK" | grep -q 'wc -l)" -eq 3'; then
+  ok "删除前校验平台形态(仅 device+proto 两项)"
+else
+  bad "不看形态就删 wan6, 升级保留配置时会吃掉用户的 wan6"
+fi
+
+if printf '%s\n' "$WAN6_BLOCK" | grep -q "network.wan6.device='@wan'"; then
+  ok "非 PPPoE 时 wan6 绑 @wan(跟随 wan 实际设备)"
+else
+  bad "非 PPPoE 时没把 wan6 绑到 @wan, IPv6 会停在旧网口"
+fi
+
+if printf '%s\n' "$WAN6_BLOCK" | grep -q 'network.wan.proto'; then
+  ok "wan6 判定用现场 wan.proto(不依赖已被消费的构建输入)"
+else
+  bad "wan6 判定没用现场 wan.proto, 脚本重跑时 enable_pppoe 已丢失"
+fi
+
+if grep -q 'wants_wan6' "$CUSTOM"; then
+  bad "wants_wan6 仍存在(基于构建输入的旧判据)"
+else
+  ok "wants_wan6 已移除"
 fi
 
 if grep -q "network.wan6.proto='none'" "$CUSTOM"; then
@@ -821,33 +852,14 @@ if awk '/PPPoE enabled, configuring/{f=1} /PPPoE config done/{f=0} f && /uci -q 
 else
   bad "PPPoE 分支没处理 wan.ipv6; 若上游设成 1 就不会有 wan_6, 也没 UCI wan6"
 fi
-if grep -q 'uci -q get network.wan6 >/dev/null' "$CUSTOM"; then
-  ok "创建前先探测 wan6 是否已存在"
-else
-  bad "没有探测已有 wan6, 会重复配置"
-fi
 
-if grep -q '与自动创建的 wan_6 重复' "$CUSTOM"; then
-  ok "PPPoE 下已有 wan6 时会在日志提示重复(不擅自删除)"
+# 归一化必须在 PPPoE 分支之后, 否则读到的 wan.proto 还是 dhcp。
+pppoe_done_line=$(grep -n 'PPPoE config done' "$CUSTOM" | cut -d: -f1)
+wan6_start_line=$(grep -n '# >>> wan6-normalize' "$CUSTOM" | cut -d: -f1)
+if [ -n "$pppoe_done_line" ] && [ -n "$wan6_start_line" ] && [ "$wan6_start_line" -gt "$pppoe_done_line" ]; then
+  ok "wan6 归一化在 PPPoE 分支之后(读到最终 proto)"
 else
-  bad "PPPoE 下残留的 UCI wan6 没有提示, 用户会一直看到两个 IPv6 条目"
-fi
-if grep -q 'uci -q delete network.wan6' "$CUSTOM" && awk '/count" -gt 1/{f=1} /^fi$/{if(f)f=0} f && /delete network.wan6$/{print; exit}' "$CUSTOM" | grep -q .; then
-  bad "多网口/PPPoE 分支擅自删除了 wan6, 会冲掉用户配置"
-else
-  ok "不擅自删除用户的 wan6"
-fi
-
-wan6_src=$(sed -n '/^# >>> wan6-autoconfig/,/^# <<< wan6-autoconfig/p' "$CUSTOM")
-if [ -n "$wan6_src" ]; then
-  eval "$wan6_src"
-  if wants_wan6 0 no && ! wants_wan6 1 no && ! wants_wan6 0 yes && ! wants_wan6 1 yes; then
-    ok "wants_wan6: 仅『无 wan6 且非 PPPoE』为真"
-  else
-    bad "wants_wan6 判定矩阵不对"
-  fi
-else
-  bad "抽不到 wants_wan6, 无法做行为测试"
+  bad "wan6 归一化在 PPPoE 之前, 读到的 proto 还是 dhcp"
 fi
 
 # ================================================================

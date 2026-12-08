@@ -57,7 +57,7 @@ ImmortalWrt-ImageBuilder/
 
 - **单网口设备**：默认采用 DHCP 模式，自动获取 IP；首启会生成随机 root 密码并输出到本机控制台（见下方「特别说明」）。**例外**：用 ISO 安装器装出来的系统不设密码（装机时人就在本机），root 保持空密码，与 [`iso/info.md`](iso/info.md) 一致
 - **多网口设备**：默认 WAN 口采用 DHCP 模式，LAN 口 IP 为 192.168.1.1（最后一个网口为 WAN，其余为 LAN）；自动映射支持 **最多 9 个物理网口**，超过则不做自动映射（见「特别说明」）
-- **IPv6（wan6）**：只有在镜像里还没有 `wan6`、且 WAN 不是 PPPoE 时，脚本才会补一个指向物理 WAN 口的 DHCPv6 客户端；已有 `wan6` 一律不覆盖。**启用 PPPoE 时不创建也不修改 `wan6`**：PPP 链路起来后 `/lib/netifd/ppp6-up` 会自动 `ubus call network add_dynamic` 建一个名为 `wan_6` 的动态 DHCPv6 客户端（它不在 UCI 配置里，`uci show network` 看不到），IPv6 由它负责；再写一个 UCI `wan6` 只会让 LuCI 里出现两个 IPv6 条目。需要自己指定 IPv6 时，请在 LuCI 里手工添加。升级保留配置的机器若已存在 UCI `wan6`，首启日志会提示与 `wan_6` 重复（日志只提示、不自动删）。另外，平台的 `wan_6` 只在 `wan.ipv6` 未设置/`auto` 时才会被 `ppp6-up` 创建；脚本在 PPPoE 分支会删掉 `wan.ipv6`，避免上游把它写成 `1` 之后整机没有任何 IPv6 客户端。
+- **IPv6（wan6）**：镜像本身**不带** `/etc/config/network`，首启由 preinit 的 `/lib/preinit/82_config_generate` 调 `/bin/config_generate` 按 `/etc/board.json` 生成；`board.json` 里 `wan` 是 `dhcp` 时那里**一定会生成一条 `wan6`（device=物理口，proto=dhcpv6）**。网口重排后这条会停在错的网口上，所以脚本只对它做归一化（不新建）：**PPPoE 下删掉平台生成的这条**（仅 `device`+`proto` 两项、无自定义选项的才删），IPv6 交给 PPP 链路起来后 `/lib/netifd/ppp6-up` 用 `ubus call network add_dynamic` 建的动态 `wan_6`（不在 UCI 里，`uci show network` 看不到）；**非 PPPoE 下把 `device` 绑到 `@wan`**，跟随 wan 的实际设备（PPPoE/桥/VLAN 都能跟上）。带自定义选项的 `wan6`（升级保留配置的用户配置）一律不动。平台的 `wan_6` 只在 `wan.ipv6` 未设置/`auto` 时才会被 `ppp6-up` 创建；脚本在 PPPoE 分支会删掉 `wan.ipv6`，避免上游把它写成 `1` 之后整机没有任何 IPv6 客户端。
 - 若在工作流中勾选了拨号信息，则 WAN 口模式为 PPPoE 拨号模式（仅多网口设备生效）
 - 建议拨号用户使用之前重启一次光猫
 

@@ -171,20 +171,6 @@ find_brlan_section() {
 }
 # <<< brlan-section
 
-# 是否要自动补 wan6: 只在「镜像里还没有 wan6」且「WAN 不是 PPPoE」时补。
-# 为什么 PPPoE 下不能补: PPP 链路起来后 /lib/netifd/ppp6-up 会自己用
-#   ubus call network add_dynamic 建一个名为 ${wan}_6 的动态 DHCPv6 客户端
-# (实测: ifstatus wan_6 -> dynamic:true, proto:dhcpv6, device:pppoe-wan)。
-# 它不在任何 UCI 配置文件里, 所以 uci show network 看不到; 此时再写一个 UCI
-# wan6, LuCI 里就会出现两个 IPv6 条目(wan_6 + wan6) —— 这正是实机反馈的现象。
-# 另外无条件 uci set 还会覆盖用户已配好的 wan6, 所以已有就一律不动。
-# >>> wan6-autoconfig
-wants_wan6() {
-    # $1: 已有 wan6 则为 1; $2: enable_pppoe 的值
-    [ "$1" != "1" ] && [ "$2" != "yes" ]
-}
-# <<< wan6-autoconfig
-
 ifnames=$(list_physical_ports)
 count=$(echo "$ifnames" | wc -w)
 echo "Detected physical interfaces: $ifnames" >>$LOGFILE
@@ -316,37 +302,6 @@ elif [ "$count" -gt 1 ]; then
     uci set network.wan.device="$wan_ifname"
     uci set network.wan.proto='dhcp'
 
-    # 配置WAN6: 已有配置不动, 启用 PPPoE 时也不补(理由见 wants_wan6 的注释)
-    if uci -q get network.wan6 >/dev/null 2>&1; then
-        wan6_exists=1
-    else
-        wan6_exists=0
-    fi
-    if wants_wan6 "$wan6_exists" "$enable_pppoe"; then
-        uci set network.wan6=interface
-        # device 用 '@wan' 而不是物理口名: netifd 的 device.c 对 '@' 开头的名字
-        # 走 device_alias_get(), 按接口名在 interfaces 表里查, 跟随该逻辑接口的
-        # l3_dev (alias.c: alias_check_state)。
-        #
-        # 写成 "$wan_ifname" 也对, 但它把 wan6 钉死在那块物理网卡上: 用户以后
-        # 把 wan 改成 PPPoE/桥接/VLAN 别名, wan6 仍然挂在原来的 ethN 上, 于是
-        # IPv6 拿不到地址, 而 LuCI 里看不出原因。'@wan' 会跟着走。
-        uci set network.wan6.device='@wan'
-        uci set network.wan6.proto='dhcpv6'
-        echo "wan6: 新建 DHCPv6 客户端(device=@wan, 跟随 wan 接口的实际设备)" >>"$LOGFILE"
-    else
-        if [ "$enable_pppoe" = "yes" ]; then
-            echo "wan6: PPPoE 模式, 不自动创建(IPv6 由 ppp6-up 自动创建的 wan_6 负责)" >>"$LOGFILE"
-            # 升级上来的机器可能带着旧固件写下的 UCI wan6; 不自动删(可能是用户自己的
-            # 配置), 但必须提示, 否则 LuCI 里会一直是两个 IPv6 条目。
-            if [ "$wan6_exists" = "1" ]; then
-                echo "warning: PPPoE 模式下还有 UCI wan6, 与自动创建的 wan_6 重复, 建议在 LuCI【网络 - 接口】删除 wan6" >>"$LOGFILE"
-            fi
-        else
-            echo "wan6: 已有 UCI 配置, 保持不变" >>"$LOGFILE"
-        fi
-    fi
-
     # 查找 br-lan 设备 section(按段名值匹配, 具名段也能找到)
     section=$(uci show network | find_brlan_section)
     if [ -z "$section" ]; then
@@ -414,12 +369,35 @@ elif [ "$count" -gt 1 ]; then
         uci set network.wan.password="$pppoe_password"
         uci set network.wan.peerdns='1'
         uci set network.wan.auto='1'
-        # 不再把 wan6 置 none: PPPoE 链路本身承载 IPv6, 平台/LuCI 会把 wan6 的
-        # device 指向 pppoe-wan; 这里写死 none 会把 IPv6 关掉。
         echo "PPPoE config done." >>$LOGFILE
     else
         echo "PPPoE not enabled." >>$LOGFILE
     fi
+
+    # >>> wan6-normalize
+    # wan6 归一: 镜像不自带 /etc/config/network, 首启由 preinit 的
+    # /bin/config_generate 按 board.json 生成, board.json 里 wan 是 dhcp 时
+    # 必然生成一条 wan6(device=物理口)。网口重排后这条就停在错的网口上了,
+    # 所以这里只做归一化, 不做"没有才补":
+    #   平台形态 = 只有 device+proto 两项(uci show 3 行)。PPPoE 下它是重复项,
+    #     删掉即可 —— IPv6 由 /lib/netifd/ppp6-up 用 add_dynamic 建的动态
+    #     wan_6 负责(不在 UCI 里); 其它模式把 device 绑到 @wan, 跟随 wan 的实际
+    #     设备(PPP/桥/VLAN 都跟得上)。
+    #   带自定义选项的 wan6(升级保留的用户配置)一律不动。
+    if uci -q get network.wan6 >/dev/null 2>&1; then
+        if [ "$(uci -q show network.wan6 2>/dev/null | wc -l)" -eq 3 ]; then
+            if [ "$(uci -q get network.wan.proto)" = "pppoe" ]; then
+                uci -q delete network.wan6
+                echo "wan6: 删除平台生成的重复 wan6, IPv6 交给 wan_6" >>"$LOGFILE"
+            else
+                uci set network.wan6.device='@wan'
+                echo "wan6: device 绑到 @wan(跟随 wan 实际设备)" >>"$LOGFILE"
+            fi
+        else
+            echo "wan6: 自定义配置, 保持不变" >>"$LOGFILE"
+        fi
+    fi
+    # <<< wan6-normalize
 
     uci commit network || {
         echo "error: uci commit network failed" >>$LOGFILE
