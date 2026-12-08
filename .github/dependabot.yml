@@ -7,7 +7,14 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
-    open-pull-requests-limit: 5
+    # 同一周的动作升级合成一个 PR: 每处改动都只是 SHA + 行尾注释, 合一个比合五个省事,
+    # 也不会出现"合了三个, 还剩两个分支挂在分支列表里"的残留。
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    # 有了分组, 散装 PR 应该很少; 留 2 个余量够用, 多出来的先排队, 不铺满 PR 列表。
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(deps)"
     labels:

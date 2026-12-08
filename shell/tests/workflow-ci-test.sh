@@ -220,10 +220,21 @@ else
   bad "以下 action 没固定到 SHA: $bad_actions"
 fi
 
-if [ -f "$REPO_ROOT/.github/dependabot.yml" ] && grep -q 'github-actions' "$REPO_ROOT/.github/dependabot.yml"; then
+DEPENDABOT="$REPO_ROOT/.github/dependabot.yml"
+if [ -f "$DEPENDABOT" ] && grep -q 'github-actions' "$DEPENDABOT"; then
   ok "Dependabot 配置了 github-actions 更新"
 else
   bad "没有 dependabot.yml, SHA 固定后版本更新会断掉"
+fi
+
+# 分组 + 并发上限: 不加分组时每个 action 各提一个 PR, 没合的那些分支会一直挂在
+# 分支列表里(2026-12 就出现过一次); 上限则是防止某周集中升级把 PR 列表铺满。
+if grep -q '^    groups:$' "$DEPENDABOT" 2>/dev/null &&
+   grep -q '^          - "\*"$' "$DEPENDABOT" 2>/dev/null &&
+   grep -q '^    open-pull-requests-limit: 2$' "$DEPENDABOT" 2>/dev/null; then
+  ok "Dependabot 按组提 PR, 且 open-pull-requests-limit=2"
+else
+  bad "Dependabot 没分组或没限制并发, 升级会散成一堆独立分支"
 fi
 
 # ================================================================
